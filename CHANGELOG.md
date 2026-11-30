@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-30
+
 ### Added
 - Level meter in the logs every 5 s, on both sides, with an explicit warning when silence is
   sent or received (the network works but the capture is silent).
