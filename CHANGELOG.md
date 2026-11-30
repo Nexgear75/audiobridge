@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-30
+
 ### Changed
 - Linux: `send` without `--device` now creates a virtual output "AudioBridge" (PipeWire/PulseAudio
   null sink, via `pactl`), makes it the default output while running, moves playing streams to it,
