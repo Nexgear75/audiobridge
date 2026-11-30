@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-30
+
 ### Fixed
 - macOS renamed the machine ("MacBook-2", "-3"…) each time a receiver started: the receiver
   announced the system's own mDNS host name, which the OS saw as a conflict. It now uses
