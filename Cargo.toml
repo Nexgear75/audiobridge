@@ -21,6 +21,7 @@ cpal = "0.18.2"
 ctrlc = { version = "3.5.3", features = ["termination"] }
 env_logger = "0.11.12"
 hostname = "0.4.2"
+if-addrs = "0.15"
 log = "0.4.35"
 mdns-sd = "0.22.0"
 rtrb = "0.4.1"

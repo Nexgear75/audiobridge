@@ -99,6 +99,7 @@ dependencies = [
  "ctrlc",
  "env_logger",
  "hostname",
+ "if-addrs",
  "log",
  "mdns-sd",
  "rtrb",

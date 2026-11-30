@@ -164,6 +164,12 @@ pub fn run(opts: RecvOpts, running: Arc<AtomicBool>) -> Result<()> {
     while running.load(Ordering::Relaxed) {
         match socket.recv_from(&mut buf) {
             Ok((n, from)) => {
+                if let Some(nonce) = buf[..n].strip_prefix(protocol::PING) {
+                    let mut pong = protocol::PONG.to_vec();
+                    pong.extend_from_slice(nonce);
+                    let _ = socket.send_to(&pong, from);
+                    continue;
+                }
                 let Some((h, payload)) = Header::parse(&buf[..n]) else {
                     continue;
                 };

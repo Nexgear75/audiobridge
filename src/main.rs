@@ -104,7 +104,8 @@ enum Cmd {
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,pulseaudio=warn,pulseaudio::client::reactor=off"),
+        env_logger::Env::default()
+            .default_filter_or("info,pulseaudio=warn,pulseaudio::client::reactor=off"),
     )
     .init();
     let running = Arc::new(AtomicBool::new(true));

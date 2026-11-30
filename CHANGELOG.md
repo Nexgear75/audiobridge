@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- macOS renamed the machine ("MacBook-2", "-3"…) each time a receiver started: the receiver
+  announced the system's own mDNS host name, which the OS saw as a conflict. It now uses
+  `<host>-audiobridge.local`.
+- The sender could pick an unreachable address (VM/Docker bridge) among the many a machine
+  announces. It now pings every announced address and keeps the first that answers, i.e. the
+  fastest path (the direct cable); it notices when the receiver stops and finds it again.
+- Receivers withdraw their announcement on exit: no more stale receivers.
+
+### Changed
+- The receiver publishes its IPv4 addresses in the TXT record and re-announces when they change.
+- Discovery protocol: receivers answer a UDP ping. Update both machines together.
+
 ## [0.1.3] - 2026-11-30
 
 ### Changed

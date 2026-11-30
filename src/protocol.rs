@@ -7,6 +7,10 @@ pub const VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 24;
 pub const DEFAULT_PORT: u16 = 47800;
 pub const SERVICE_TYPE: &str = "_audiobridge._udp.local.";
+/// Reachability probe sent by the sender to each announced address, answered
+/// with PONG + the same 8-byte nonce by the receiver.
+pub const PING: &[u8] = b"ABPING";
+pub const PONG: &[u8] = b"ABPONG";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
