@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- macOS : ~/Library/LaunchAgents/com.audiobridge.plist
+     Activer : launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.audiobridge.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.audiobridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USER/.cargo/bin/audiobridge</string>
+    <string>send</string>
+    <string>--device</string><string>BlackHole</string>
+    <string>--frame-ms</string><string>2</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardErrorPath</key><string>/tmp/audiobridge.log</string>
+</dict>
+</plist>

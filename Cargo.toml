@@ -1,0 +1,28 @@
+[package]
+name = "audiobridge"
+version = "0.1.0"
+edition = "2024"
+description = "Low-latency network audio bridge between macOS and Linux"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Nexgear75/audiobridge"
+readme = "README.md"
+keywords = ["audio", "network", "latency", "coreaudio", "pipewire"]
+categories = ["multimedia::audio", "command-line-utilities"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+cpal = "0.18.2"
+ctrlc = "3.5.3"
+env_logger = "0.11.12"
+hostname = "0.4.2"
+log = "0.4.35"
+mdns-sd = "0.22.0"
+rtrb = "0.4.1"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"

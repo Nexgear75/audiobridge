@@ -1,0 +1,196 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching the version in Cargo.toml), or run
+# scripts/release.sh 0.2.0: binaries for 4 targets, GitHub release,
+# Homebrew formula in Nexgear75/homebrew-tap, then a real `brew install` check.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: check version
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - id: v
+        run: |
+          set -eu
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match Cargo.toml version $version"
+            exit 1
+          fi
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+          case "$version" in *-*) echo "prerelease=true" >>"$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >>"$GITHUB_OUTPUT" ;; esac
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, run: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, run: false }
+          # Oldest available runners = oldest glibc = runs on more distributions.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        if: matrix.run
+        run: |
+          set -eux
+          bin=target/${{ matrix.target }}/release/audiobridge
+          $bin --version | grep -q "${TAG#v}"
+          $bin init receive --config c.toml
+          grep -q 'role = "receive"' c.toml
+      - run: scripts/package.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audiobridge-${{ matrix.target }}
+          path: dist/audiobridge-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: audiobridge-*
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum audiobridge-*.tar.gz | tee sha256sums.txt
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md >notes.md
+          {
+            echo
+            echo "### Install / upgrade"
+            echo
+            echo '```sh'
+            echo "brew install nexgear75/tap/audiobridge"
+            echo "brew upgrade audiobridge"
+            echo '```'
+          } >>notes.md
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          set -eu
+          files="dist/audiobridge-*.tar.gz dist/sha256sums.txt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # shellcheck disable=SC2086
+            gh release upload "$TAG" $files --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            flag=""
+            [ "$PRERELEASE" = true ] && flag="--prerelease"
+            # shellcheck disable=SC2086
+            gh release create "$TAG" $files --title "$TAG" --notes-file notes.md --verify-tag $flag
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sha256sums
+          path: dist/sha256sums.txt
+
+  homebrew:
+    name: Homebrew tap
+    needs: [check, release]
+    if: needs.check.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/checkout@v7
+        with:
+          repository: Nexgear75/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+          path: tap
+      - uses: actions/download-artifact@v8
+        with:
+          name: sha256sums
+      - name: Update formula
+        run: |
+          set -eu
+          mkdir -p tap/Formula
+          scripts/homebrew-formula.sh "$TAG" sha256sums.txt >tap/Formula/audiobridge.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/audiobridge.rb
+          if git diff --cached --quiet; then
+            echo "formula already up to date"
+          else
+            git commit -m "audiobridge ${TAG#v}"
+            git push
+          fi
+
+  verify:
+    name: brew install (${{ matrix.os }})
+    needs: homebrew
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if ! sudo apt-get install -y libasound2t64; then sudo apt-get install -y libasound2; fi
+          echo /home/linuxbrew/.linuxbrew/bin >>"$GITHUB_PATH"
+      - name: Install from the tap and run the formula test
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          set -eux
+          brew tap nexgear75/tap
+          brew install nexgear75/tap/audiobridge
+          audiobridge --version | grep -q "${TAG#v}"
+          brew test nexgear75/tap/audiobridge

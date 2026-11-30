@@ -1,0 +1,17 @@
+# systemd --user : ~/.config/systemd/user/audiobridge.service
+# Activer : systemctl --user daemon-reload && systemctl --user enable --now audiobridge
+[Unit]
+Description=AudioBridge (pont audio réseau)
+After=pipewire.service pipewire-pulse.service
+Wants=pipewire.service
+
+[Service]
+ExecStart=%h/.cargo/bin/audiobridge receive --buffer-ms 8
+# Pour ne tourner que pendant une session Deskflow :
+# ExecStart=%h/.local/bin/follow-deskflow.sh receive --buffer-ms 8
+Restart=always
+RestartSec=2
+Nice=-10
+
+[Install]
+WantedBy=default.target
