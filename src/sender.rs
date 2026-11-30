@@ -10,7 +10,7 @@ use cpal::{FromSample, Sample, SizedSample};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct SendOpts {
     pub device: Option<String>,
@@ -21,6 +21,7 @@ pub struct SendOpts {
     pub sample_rate: Option<u32>,
     pub frame_ms: f32,
     pub buffer_frames: Option<u32>,
+    pub tone: bool,
 }
 
 /// Builds the capture stream: converts any sample format to interleaved
@@ -58,7 +59,24 @@ where
     Ok(stream)
 }
 
+const CH: usize = 2;
+/// Peak below this (-80 dBFS) over a whole report window = silence.
+const SILENCE: f32 = 1e-4;
+
+fn packet_frames(opts: &SendOpts, sample_rate: u32) -> Result<usize> {
+    let frames = ((sample_rate as f32 * opts.frame_ms / 1000.0).round() as usize).max(16);
+    if frames * CH * opts.codec.bytes_per_sample() + protocol::HEADER_LEN > 1472 {
+        bail!(
+            "--frame-ms trop grand pour un seul paquet UDP (max ~3.8 ms en f32 / 7.6 ms en s16 à 48 kHz)"
+        );
+    }
+    Ok(frames)
+}
+
 pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
+    if opts.tone {
+        return run_tone(opts, running);
+    }
     let device = audio::find_device(true, opts.device.as_deref())?;
     let host = audio::host()?;
     let dev_name = audio::device_name(&device);
@@ -75,13 +93,7 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
         sample_rate,
         buffer_size: audio::buffer_size(opts.buffer_frames, &host, sample_rate),
     };
-    const CH: usize = 2;
-    let frames = ((sample_rate as f32 * opts.frame_ms / 1000.0).round() as usize).max(16);
-    if frames * CH * opts.codec.bytes_per_sample() + protocol::HEADER_LEN > 1472 {
-        bail!(
-            "--frame-ms trop grand pour un seul paquet UDP (max ~3.8 ms en f32 / 7.6 ms en s16 à 48 kHz)"
-        );
-    }
+    let frames = packet_frames(&opts, sample_rate)?;
 
     let (prod, mut cons) = rtrb::RingBuffer::<f32>::new(sample_rate as usize * CH); // 1 s of headroom
     let fmt = default.sample_format();
@@ -110,8 +122,7 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
     };
     stream.play()?;
     log::info!(
-        "capture : « {} » {} Hz, {} ch -> stéréo, {:?}, paquets de {} frames ({:.2} ms)",
-        audio::device_name(&device),
+        "capture : « {dev_name} » {} Hz, {} ch -> stéréo, {:?}, paquets de {} frames ({:.2} ms)",
         sample_rate,
         config.channels,
         opts.codec,
@@ -119,6 +130,68 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
         frames as f32 * 1000.0 / sample_rate as f32
     );
 
+    let next = move |chunk: &mut [f32]| {
+        if cons.slots() < chunk.len() {
+            return false;
+        }
+        let read = cons.read_chunk(chunk.len()).expect("slots checked");
+        let (a, b) = read.as_slices();
+        chunk[..a.len()].copy_from_slice(a);
+        chunk[a.len()..].copy_from_slice(b);
+        read.commit_all();
+        true
+    };
+    let silence_hint = if cfg!(target_os = "linux") {
+        "rien ne joue sur cette entrée. Sans --device, c'est le micro qui est capturé : \
+         pour le son système, `--device monitor` (monitor de la sortie par défaut) ; \
+         vérifie aussi que tes applis jouent bien sur cette sortie par défaut"
+    } else {
+        "rien ne joue sur cette entrée (si c'est BlackHole : est-elle bien la sortie du Mac ?)"
+    };
+    let result = stream_loop(&opts, sample_rate, frames, running, next, silence_hint);
+    drop(stream);
+    result
+}
+
+/// `--tone`: 440 Hz beeps (0.5 s on / 0.5 s off, -12 dBFS) instead of a capture,
+/// to test the network path and the receiver's output independently of capture.
+fn run_tone(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
+    let sample_rate = opts.sample_rate.unwrap_or(48_000);
+    let frames = packet_frames(&opts, sample_rate)?;
+    log::info!("bip de test 440 Hz (0,5 s / 0,5 s) au lieu de la capture, {sample_rate} Hz");
+    let start = Instant::now();
+    let mut produced: u64 = 0;
+    let next = move |chunk: &mut [f32]| {
+        let due = (start.elapsed().as_secs_f64() * sample_rate as f64) as u64;
+        if due < produced + frames as u64 {
+            return false;
+        }
+        for frame in chunk.as_chunks_mut::<CH>().0 {
+            let on = (produced / (sample_rate as u64 / 2)).is_multiple_of(2);
+            let t = produced as f64 / sample_rate as f64;
+            let v = if on {
+                0.25 * (std::f64::consts::TAU * 440.0 * t).sin()
+            } else {
+                0.0
+            };
+            frame.fill(v as f32);
+            produced += 1;
+        }
+        true
+    };
+    stream_loop(&opts, sample_rate, frames, running, next, "")
+}
+
+/// Packs whatever `next` produces into UDP packets, follows the receiver found
+/// by mDNS, and logs the sent level every 5 s.
+fn stream_loop(
+    opts: &SendOpts,
+    sample_rate: u32,
+    frames: usize,
+    running: Arc<AtomicBool>,
+    mut next: impl FnMut(&mut [f32]) -> bool,
+    silence_hint: &str,
+) -> Result<()> {
     let target = Arc::new(Mutex::new(opts.peer));
     let _mdns = if opts.peer.is_none() {
         log::info!("recherche d'un récepteur via mDNS…");
@@ -135,17 +208,27 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
     let mut chunk = vec![0f32; frames * CH];
     let mut packet = Vec::with_capacity(1500);
     let (mut seq, mut timestamp) = (0u32, 0u64);
+    let (mut peak, mut sent, mut last_report) = (0f32, 0u64, Instant::now());
 
     while running.load(Ordering::Relaxed) {
-        if cons.slots() < chunk.len() {
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            match *target.lock().unwrap() {
+                None => log::info!("en attente d'un récepteur…"),
+                Some(dest) if peak < SILENCE => {
+                    log::warn!("SILENCE envoyé à {dest} ({sent} paquets en 5 s) : {silence_hint}")
+                }
+                Some(dest) => log::info!(
+                    "envoi vers {dest} : {sent} paquets en 5 s, niveau {}",
+                    audio::dbfs(peak)
+                ),
+            }
+            (peak, sent, last_report) = (0.0, 0, Instant::now());
+        }
+        if !next(&mut chunk) {
             std::thread::sleep(Duration::from_micros(250));
             continue;
         }
-        let read = cons.read_chunk(chunk.len()).expect("slots checked");
-        let (a, b) = read.as_slices();
-        chunk[..a.len()].copy_from_slice(a);
-        chunk[a.len()..].copy_from_slice(b);
-        read.commit_all();
+        peak = chunk.iter().fold(peak, |p, s| p.max(s.abs()));
 
         let Some(dest) = *target.lock().unwrap() else {
             timestamp += frames as u64;
@@ -162,8 +245,9 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
         }
         .write(&mut packet);
         protocol::encode(opts.codec, &chunk, &mut packet);
-        if let Err(e) = socket.send_to(&packet, dest) {
-            log::debug!("envoi échoué : {e}");
+        match socket.send_to(&packet, dest) {
+            Ok(_) => sent += 1,
+            Err(e) => log::debug!("envoi échoué : {e}"),
         }
         seq = seq.wrapping_add(1);
         timestamp += frames as u64;

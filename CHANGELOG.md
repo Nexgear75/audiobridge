@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Level meter in the logs every 5 s, on both sides, with an explicit warning when silence is
+  sent or received (the network works but the capture is silent).
+- `send --tone`: 440 Hz test beeps instead of a capture, to test the network and the
+  receiver's output on their own.
+
+### Fixed
+- `send --device monitor` now captures the monitor of the *default* output (what is actually
+  playing), instead of the first monitor source found (often an unused HDMI output).
+
 ## [0.1.1] - 2026-11-30
 
 ### Fixed

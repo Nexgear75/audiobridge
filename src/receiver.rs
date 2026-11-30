@@ -158,6 +158,7 @@ pub fn run(opts: RecvOpts, running: Arc<AtomicBool>) -> Result<()> {
     let mut samples = Vec::with_capacity(1024);
     let (mut next_seq, mut lost, mut packets) = (None::<u32>, 0u64, 0u64);
     let mut last_report = Instant::now();
+    let mut peak = 0f32;
     let mut last_packet = Instant::now();
 
     while running.load(Ordering::Relaxed) {
@@ -190,6 +191,7 @@ pub fn run(opts: RecvOpts, running: Arc<AtomicBool>) -> Result<()> {
                 next_seq = Some(h.seq.wrapping_add(1));
                 samples.clear();
                 protocol::decode(h.codec, payload, &mut samples);
+                peak = samples.iter().fold(peak, |p, s| p.max(s.abs()));
                 let pb = playback.as_mut().unwrap();
                 if pb.prod.slots() >= samples.len() {
                     let chunk = pb.prod.write_chunk_uninit(samples.len()).unwrap();
@@ -215,11 +217,19 @@ pub fn run(opts: RecvOpts, running: Arc<AtomicBool>) -> Result<()> {
                     stats.fill.load(Ordering::Relaxed) as f32 / pb.channels as f32 / pb.rate as f32
                         * 1000.0;
                 log::info!(
-                    "paquets {packets}, perdus {lost}, sous-alimentations {}, échantillons jetés {}, tampon {fill_ms:.1} ms",
+                    "paquets {packets}, perdus {lost}, sous-alimentations {}, échantillons jetés {}, tampon {fill_ms:.1} ms, niveau reçu : {}",
                     stats.underruns.load(Ordering::Relaxed),
-                    stats.dropped.load(Ordering::Relaxed)
+                    stats.dropped.load(Ordering::Relaxed),
+                    audio::dbfs(peak)
                 );
+                if peak < 1e-4 {
+                    log::warn!(
+                        "le flux reçu est SILENCIEUX : le réseau marche, c'est l'émetteur qui capture du silence \
+                         (essaie `audiobridge send --tone` sur l'émetteur pour tester cette sortie)"
+                    );
+                }
             }
+            peak = 0.0;
             last_report = Instant::now();
         }
     }

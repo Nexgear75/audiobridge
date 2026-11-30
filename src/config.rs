@@ -66,6 +66,7 @@ impl From<SendCfg> for SendOpts {
             sample_rate: c.sample_rate,
             frame_ms: c.frame_ms.unwrap_or(DEFAULT_FRAME_MS),
             buffer_frames: c.buffer_frames,
+            tone: false,
         }
     }
 }

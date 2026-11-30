@@ -126,6 +126,21 @@ pub fn find_device(input: bool, pattern: Option<&str>) -> Result<cpal::Device> {
                 hint(&host)
             )
         }),
+        Some(p) if input && p.eq_ignore_ascii_case("monitor") => {
+            // PulseAudio/PipeWire: "monitor" = the monitor of the *default* output,
+            // i.e. exactly what is playing on the speakers right now.
+            if let Some(sink_id) = host.default_output_device().and_then(|d| d.id().ok()) {
+                let wanted = format!("{sink_id}.monitor");
+                if let Some(d) = host
+                    .input_devices()?
+                    .find(|d| d.id().is_ok_and(|id| id.to_string() == wanted))
+                {
+                    log::info!("monitor de la sortie par défaut : « {} »", device_name(&d));
+                    return Ok(d);
+                }
+            }
+            find_device(input, Some("monitor of"))
+        }
         Some(p) => {
             let p = p.to_lowercase();
             let mut devices = if input {
@@ -159,5 +174,13 @@ pub fn buffer_size(frames: Option<u32>, host: &cpal::Host, sample_rate: u32) -> 
             cpal::BufferSize::Fixed((sample_rate / 200).max(64))
         }
         None => cpal::BufferSize::Default,
+    }
+}
+
+pub fn dbfs(peak: f32) -> String {
+    if peak <= 1e-6 {
+        "silence (-inf dBFS)".into()
+    } else {
+        format!("crête {:.1} dBFS", 20.0 * peak.log10())
     }
 }

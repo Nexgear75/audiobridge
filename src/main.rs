@@ -71,6 +71,9 @@ enum Cmd {
         /// Taille du buffer matériel en frames (ex. 64, 128). Défaut : celui du système
         #[arg(long)]
         buffer_frames: Option<u32>,
+        /// Envoie des bips de test (440 Hz) au lieu de capturer : teste le réseau et la sortie du récepteur
+        #[arg(long)]
+        tone: bool,
     },
     /// Reçoit le flux et le joue sur une sortie audio
     Receive {
@@ -136,6 +139,7 @@ fn main() -> Result<()> {
             sample_rate,
             frame_ms,
             buffer_frames,
+            tone,
         } => sender::run(
             sender::SendOpts {
                 device,
@@ -146,6 +150,7 @@ fn main() -> Result<()> {
                 sample_rate,
                 frame_ms,
                 buffer_frames,
+                tone,
             },
             running,
         ),
