@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Backend audio à utiliser (ex. alsa, pulseaudio). Défaut : automatique
+    #[arg(long, global = true)]
+    host: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -92,12 +95,19 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,pulseaudio=warn"),
+    )
+    .init();
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();
     ctrlc::set_handler(move || r.store(false, Ordering::Relaxed))?;
 
-    match Cli::parse().cmd {
+    let cli = Cli::parse();
+    if !matches!(cli.cmd, Cmd::Run { .. }) {
+        audio::set_host_preference(cli.host.clone());
+    }
+    match cli.cmd {
         Cmd::Devices => audio::list_devices(),
         Cmd::Init {
             role,
@@ -111,6 +121,7 @@ fn main() -> Result<()> {
         }
         Cmd::Run { config } => {
             let cfg = config::load(config)?;
+            audio::set_host_preference(cli.host.or(cfg.host));
             match cfg.role {
                 config::Role::Send => sender::run(cfg.send.into(), running),
                 config::Role::Receive => receiver::run(cfg.receive.into(), running),

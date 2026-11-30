@@ -5,7 +5,7 @@ use crate::{
     audio, discovery,
     protocol::{self, Header},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -41,7 +41,18 @@ struct Playback {
 /// absorb clock drift between the two machines.
 fn open(opts: &RecvOpts, rate: u32, in_ch: u8, stats: Arc<Stats>) -> Result<Playback> {
     let device = audio::find_device(false, opts.output.as_deref())?;
-    let out_ch = device.default_output_config()?.channels() as usize;
+    let host = audio::host()?;
+    let out_ch = device
+        .default_output_config()
+        .with_context(|| {
+            format!(
+                "sortie « {} » ({}) inutilisable{}",
+                audio::device_name(&device),
+                host.id().name(),
+                audio::hint(&host)
+            )
+        })?
+        .channels() as usize;
     let in_ch_us = in_ch as usize;
     let target = ((rate as f32 * opts.buffer_ms / 1000.0) as usize).max(32) * in_ch_us;
     let high_water = target * 2 + rate as usize / 100 * in_ch_us; // target*2 + 10 ms
@@ -49,7 +60,7 @@ fn open(opts: &RecvOpts, rate: u32, in_ch: u8, stats: Arc<Stats>) -> Result<Play
     let mut config = cpal::StreamConfig {
         channels: out_ch as u16,
         sample_rate: rate,
-        buffer_size: audio::buffer_size(opts.buffer_frames),
+        buffer_size: audio::buffer_size(opts.buffer_frames, &host, rate),
     };
 
     let make = |config: cpal::StreamConfig, mut cons: rtrb::Consumer<f32>, stats: Arc<Stats>| {
@@ -101,7 +112,7 @@ fn open(opts: &RecvOpts, rate: u32, in_ch: u8, stats: Arc<Stats>) -> Result<Play
     };
     let stream = match make(config, cons, stats.clone()) {
         Ok(s) => s,
-        Err(e) if opts.buffer_frames.is_some() => {
+        Err(e) if matches!(config.buffer_size, cpal::BufferSize::Fixed(_)) => {
             log::warn!("taille de buffer refusée ({e}), retour au buffer par défaut");
             config.buffer_size = cpal::BufferSize::Default;
             let (p, c) = rtrb::RingBuffer::<f32>::new(rate as usize * in_ch_us);

@@ -22,6 +22,9 @@ pub enum Role {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub role: Role,
+    /// Audio backend override, e.g. "alsa" or "pulseaudio".
+    #[serde(default)]
+    pub host: Option<String>,
     #[serde(default)]
     pub send: SendCfg,
     #[serde(default)]
@@ -129,6 +132,7 @@ fn template(role: Role) -> String {
 # Après modification : brew services restart audiobridge
 
 role = "{role}"   # "send" = cette machine envoie son son, "receive" = elle le joue
+# host = "alsa"     # forcer un backend audio (défaut : automatique)
 
 [send]
 # device = "BlackHole"        # entrée à capturer (voir `audiobridge devices`)

@@ -4,7 +4,7 @@ use crate::{
     audio, discovery,
     protocol::{self, Codec, Header},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -60,12 +60,20 @@ where
 
 pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
     let device = audio::find_device(true, opts.device.as_deref())?;
-    let default = device.default_input_config()?;
+    let host = audio::host()?;
+    let dev_name = audio::device_name(&device);
+    let default = device.default_input_config().with_context(|| {
+        format!(
+            "entrée « {dev_name} » ({}) inutilisable{}",
+            host.id().name(),
+            audio::hint(&host)
+        )
+    })?;
     let sample_rate = opts.sample_rate.unwrap_or(default.sample_rate());
     let mut config = cpal::StreamConfig {
         channels: default.channels(),
         sample_rate,
-        buffer_size: audio::buffer_size(opts.buffer_frames),
+        buffer_size: audio::buffer_size(opts.buffer_frames, &host, sample_rate),
     };
     const CH: usize = 2;
     let frames = ((sample_rate as f32 * opts.frame_ms / 1000.0).round() as usize).max(16);
@@ -86,14 +94,19 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
     };
     let stream = match make(config, prod) {
         Ok(s) => s,
-        Err(e) if opts.buffer_frames.is_some() => {
+        Err(e) if matches!(config.buffer_size, cpal::BufferSize::Fixed(_)) => {
             log::warn!("taille de buffer refusée ({e}), retour au buffer par défaut");
             config.buffer_size = cpal::BufferSize::Default;
             let (p, c) = rtrb::RingBuffer::<f32>::new(sample_rate as usize * CH);
             cons = c;
             make(config, p)?
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            return Err(e.context(format!(
+                "ouverture de l'entrée « {dev_name} »{}",
+                audio::hint(&host)
+            )));
+        }
     };
     stream.play()?;
     log::info!(

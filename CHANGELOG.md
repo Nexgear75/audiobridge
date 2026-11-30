@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Linux: `send`/`receive` failed with "The requested audio device is not available" when
+  ALSA's `default` device is not routed to PipeWire/PulseAudio. audiobridge now talks to
+  PipeWire/PulseAudio natively (pipewire-pulse) and only falls back to ALSA without a server.
+- PulseAudio backend: request ~5 ms buffers instead of the server default, which made
+  audio arrive in bursts.
+
+### Added
+- Linux: capture the system output with `send --device monitor` ("Monitor of …" sources).
+- `--host` option / `host =` config key / `$AUDIOBRIDGE_HOST` to force an audio backend.
+- Devices can be selected by backend id (e.g. the PulseAudio sink name) as well as by display name.
+- Clearer device errors, with a hint when falling back to ALSA.
+
 ## [0.1.0] - 2026-11-30
 
 First release.
