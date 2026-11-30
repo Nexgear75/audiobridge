@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-30
+
 ### Fixed
 - Small pops during playback. Clock drift between the two sound cards was corrected by dropping
   single samples, and underruns cut the sound abruptly; both made clicks. The receiver now
