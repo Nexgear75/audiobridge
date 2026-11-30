@@ -1,5 +1,6 @@
 //! Capture an input device and stream it over UDP.
 
+use crate::vsink::VirtualSink;
 use crate::{
     audio, discovery,
     protocol::{self, Codec, Header},
@@ -22,6 +23,8 @@ pub struct SendOpts {
     pub frame_ms: f32,
     pub buffer_frames: Option<u32>,
     pub tone: bool,
+    /// Linux: don't make the virtual "AudioBridge" output the default one.
+    pub keep_default_output: bool,
 }
 
 /// Builds the capture stream: converts any sample format to interleaved
@@ -77,8 +80,20 @@ pub fn run(opts: SendOpts, running: Arc<AtomicBool>) -> Result<()> {
     if opts.tone {
         return run_tone(opts, running);
     }
-    let device = audio::find_device(true, opts.device.as_deref())?;
     let host = audio::host()?;
+    // Linux + PipeWire/PulseAudio, no --device: capture our own virtual output.
+    let mut pattern = opts.device.clone();
+    let _vsink = if cfg!(target_os = "linux")
+        && pattern.is_none()
+        && host.id().name().eq_ignore_ascii_case("pulseaudio")
+    {
+        let vs = VirtualSink::setup(!opts.keep_default_output)?;
+        pattern = Some(VirtualSink::monitor());
+        Some(vs)
+    } else {
+        None
+    };
+    let device = audio::find_device(true, pattern.as_deref())?;
     let dev_name = audio::device_name(&device);
     let default = device.default_input_config().with_context(|| {
         format!(

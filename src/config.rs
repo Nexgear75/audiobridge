@@ -42,6 +42,7 @@ pub struct SendCfg {
     sample_rate: Option<u32>,
     frame_ms: Option<f32>,
     buffer_frames: Option<u32>,
+    keep_default_output: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -67,6 +68,7 @@ impl From<SendCfg> for SendOpts {
             frame_ms: c.frame_ms.unwrap_or(DEFAULT_FRAME_MS),
             buffer_frames: c.buffer_frames,
             tone: false,
+            keep_default_output: c.keep_default_output,
         }
     }
 }
@@ -136,7 +138,10 @@ role = "{role}"   # "send" = cette machine envoie son son, "receive" = elle le j
 # host = "alsa"     # forcer un backend audio (défaut : automatique)
 
 [send]
+# Linux : sans `device`, audiobridge crée la sortie virtuelle « AudioBridge », en fait la
+# sortie par défaut pendant qu'il tourne, et envoie tout ce qui y joue.
 # device = "BlackHole"        # entrée à capturer (voir `audiobridge devices`)
+# keep_default_output = false # Linux : ne pas basculer la sortie par défaut sur AudioBridge
 # peer = "169.254.10.2:47800" # sinon : découverte automatique mDNS
 # peer_name = "tour"          # ne cibler que ce récepteur
 # bind = "169.254.10.1"       # IP locale du câble Ethernet direct

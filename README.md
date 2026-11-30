@@ -73,8 +73,10 @@ Si le compteur « sous-alimentations » augmente, monte `--buffer-ms`.
 
 - **macOS → Linux** : installe [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole), choisis-le
   comme sortie du Mac (ou dans un « périphérique à sorties multiples »), puis `send --device BlackHole`.
-- **Linux → macOS** : `scripts/linux-virtual-sink.sh` crée une sortie virtuelle PipeWire « AudioBridge »
-  dont on capture le monitor.
+- **Linux → macOS** : rien à faire. `audiobridge send` crée une sortie virtuelle « AudioBridge »,
+  en fait la sortie par défaut tant qu'il tourne (les applis y basculent), et rétablit l'ancienne
+  à l'arrêt. Elle a son propre volume, indépendant des enceintes de la tour : tu peux couper
+  celles-ci sans couper le son envoyé au Mac. `--keep-default-output` pour choisir la sortie toi-même.
 
 ### Lancement automatique et invisible
 

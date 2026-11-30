@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Linux: `send` without `--device` now creates a virtual output "AudioBridge" (PipeWire/PulseAudio
+  null sink, via `pactl`), makes it the default output while running, moves playing streams to it,
+  and restores everything on exit. Previously it captured the microphone, and capturing a speaker
+  monitor sent silence whenever the speakers were muted or turned down (monitors are post-volume).
+  `--keep-default-output` / `keep_default_output = true` keeps the current default.
+
+### Fixed
+- SIGTERM (`brew services stop`, systemd) now stops cleanly, so the virtual output is cleaned up.
+
 ## [0.1.2] - 2026-11-30
 
 ### Added

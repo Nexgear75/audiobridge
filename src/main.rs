@@ -4,6 +4,7 @@ mod discovery;
 mod protocol;
 mod receiver;
 mod sender;
+mod vsink;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -47,7 +48,8 @@ enum Cmd {
     },
     /// Capture une entrée audio et l'envoie au récepteur
     Send {
-        /// Entrée à capturer (sous-chaîne du nom, ex. "BlackHole"). Défaut : entrée système
+        /// Entrée à capturer (sous-chaîne du nom ou de l'id, ex. "BlackHole", "monitor").
+        /// Défaut : macOS = entrée système ; Linux = sortie virtuelle « AudioBridge »
         #[arg(short, long)]
         device: Option<String>,
         /// Adresse du récepteur (ex. 169.254.10.2:47800). Défaut : découverte mDNS
@@ -74,6 +76,9 @@ enum Cmd {
         /// Envoie des bips de test (440 Hz) au lieu de capturer : teste le réseau et la sortie du récepteur
         #[arg(long)]
         tone: bool,
+        /// Linux : ne pas faire de « AudioBridge » la sortie par défaut
+        #[arg(long)]
+        keep_default_output: bool,
     },
     /// Reçoit le flux et le joue sur une sortie audio
     Receive {
@@ -99,7 +104,7 @@ enum Cmd {
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,pulseaudio=warn"),
+        env_logger::Env::default().default_filter_or("info,pulseaudio=warn,pulseaudio::client::reactor=off"),
     )
     .init();
     let running = Arc::new(AtomicBool::new(true));
@@ -140,6 +145,7 @@ fn main() -> Result<()> {
             frame_ms,
             buffer_frames,
             tone,
+            keep_default_output,
         } => sender::run(
             sender::SendOpts {
                 device,
@@ -151,6 +157,7 @@ fn main() -> Result<()> {
                 frame_ms,
                 buffer_frames,
                 tone,
+                keep_default_output,
             },
             running,
         ),

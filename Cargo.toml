@@ -18,7 +18,7 @@ strip = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 cpal = "0.18.2"
-ctrlc = "3.5.3"
+ctrlc = { version = "3.5.3", features = ["termination"] }
 env_logger = "0.11.12"
 hostname = "0.4.2"
 log = "0.4.35"
