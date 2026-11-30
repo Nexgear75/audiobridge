@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-30
+
 ### Fixed
 - Linux: `send`/`receive` failed with "The requested audio device is not available" when
   ALSA's `default` device is not routed to PipeWire/PulseAudio. audiobridge now talks to
