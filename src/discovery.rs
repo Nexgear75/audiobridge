@@ -6,7 +6,7 @@
 //! keeps the first one that answers, i.e. the fastest path, which on a direct
 //! Ethernet cable is the cable.
 
-use crate::protocol::{PING, PONG, SERVICE_TYPE};
+use crate::protocol::{DEFAULT_PORT, PING, PONG, SERVICE_TYPE};
 use anyhow::Result;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
@@ -100,41 +100,103 @@ pub fn advertise(name: &str, port: u16) -> Result<Advertisement> {
 
 type Candidates = Arc<Mutex<HashMap<String, Vec<SocketAddr>>>>;
 
-/// Sends one PING to every candidate and returns those that answered, fastest first.
-fn probe(
-    socket: &UdpSocket,
-    candidates: &[(String, SocketAddr)],
-    round: u64,
-) -> Vec<(String, SocketAddr, Duration)> {
-    let mut msg = PING.to_vec();
-    msg.extend_from_slice(&round.to_le_bytes());
-    let start = Instant::now();
-    for (_, addr) in candidates {
-        let _ = socket.send_to(&msg, addr);
+/// Local non-loopback IPv4 addresses with their directed broadcast address.
+fn local_v4() -> Vec<(std::net::Ipv4Addr, Option<std::net::Ipv4Addr>)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) => Some((a.ip, a.broadcast)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sockets and destinations for one probing round:
+/// - the main socket: mDNS candidates + each network's directed broadcast;
+/// - one socket bound to each local address, sending to 255.255.255.255: the
+///   kernel then sends it out of *that* interface, which reaches a receiver on
+///   a direct cable even when both ends disagree on the netmask.
+fn probe_plan(
+    main: &UdpSocket,
+    mdns: Vec<SocketAddr>,
+    bind: Option<IpAddr>,
+) -> Vec<(UdpSocket, Vec<SocketAddr>)> {
+    let locals: Vec<_> = local_v4()
+        .into_iter()
+        .filter(|(ip, _)| bind.is_none_or(|b| b == IpAddr::V4(*ip)))
+        .collect();
+    let mut dests = mdns;
+    dests.extend(
+        locals
+            .iter()
+            .filter_map(|(_, b)| *b)
+            .map(|b| SocketAddr::new(IpAddr::V4(b), DEFAULT_PORT)),
+    );
+    dests.sort();
+    dests.dedup();
+    let mut plan = Vec::new();
+    if let Ok(s) = main.try_clone() {
+        plan.push((s, dests));
     }
-    let mut answered = Vec::new();
-    let mut buf = [0u8; 64];
-    let deadline = start + Duration::from_millis(300);
-    while Instant::now() < deadline {
-        let Ok((n, from)) = socket.recv_from(&mut buf) else {
-            continue;
-        };
-        let reply = &buf[..n];
-        if reply.len() == PONG.len() + 8
-            && reply.starts_with(PONG)
-            && reply[PONG.len()..] == round.to_le_bytes()
-            && !answered.iter().any(|(_, a, _)| *a == from)
-            && let Some((name, _)) = candidates.iter().find(|(_, a)| *a == from)
+    for (ip, _) in locals {
+        if let Ok(s) = UdpSocket::bind((ip, 0))
+            && s.set_broadcast(true).is_ok()
+            && s.set_nonblocking(true).is_ok()
         {
-            answered.push((name.clone(), from, start.elapsed()));
+            plan.push((
+                s,
+                vec![SocketAddr::new(
+                    std::net::Ipv4Addr::BROADCAST.into(),
+                    DEFAULT_PORT,
+                )],
+            ));
+        }
+    }
+    plan
+}
+
+/// One probing round. Receivers answer PONG + nonce + their name. Returns the
+/// answers, fastest first, as (name, address the answer came from, round-trip).
+fn probe(plan: &[(UdpSocket, Vec<SocketAddr>)], round: u64) -> Vec<(String, SocketAddr, Duration)> {
+    let nonce = round.to_le_bytes();
+    let mut msg = PING.to_vec();
+    msg.extend_from_slice(&nonce);
+    let start = Instant::now();
+    for (sock, dests) in plan {
+        for addr in dests {
+            let _ = sock.send_to(&msg, addr);
+        }
+    }
+    let mut answered: Vec<(String, SocketAddr, Duration)> = Vec::new();
+    let mut buf = [0u8; 300];
+    while start.elapsed() < Duration::from_millis(300) {
+        let mut got = false;
+        for (sock, _) in plan {
+            let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                continue;
+            };
+            got = true;
+            let Some(rest) = buf[..n].strip_prefix(PONG) else {
+                continue;
+            };
+            if rest.len() < 8 || rest[..8] != nonce || answered.iter().any(|(_, a, _)| *a == from) {
+                continue;
+            }
+            let name = String::from_utf8_lossy(&rest[8..]).to_string();
+            answered.push((name, from, start.elapsed()));
+        }
+        if !got {
+            std::thread::sleep(Duration::from_micros(500));
         }
     }
     answered
 }
 
-/// Sender side: browses in the background and keeps `target` pointing to a
-/// receiver that actually answers, so the sender can start before the
-/// receiver and survives it restarting or changing address.
+/// Sender side: finds receivers by mDNS *and* by broadcast ping on every local
+/// network, keeps `target` pointing to one that actually answers (the fastest,
+/// i.e. the direct cable), and follows it if it stops or comes back.
 pub fn browse(
     filter: Option<String>,
     bind: Option<IpAddr>,
@@ -151,13 +213,6 @@ pub fn browse(
             match event {
                 ServiceEvent::ServiceResolved(info) => {
                     let name = info.get_fullname().to_string();
-                    if let Some(f) = &filter {
-                        if !name.to_lowercase().contains(&f.to_lowercase()) {
-                            continue;
-                        }
-                    } else if name.starts_with(&format!("{me}.")) {
-                        continue; // don't stream to ourselves
-                    }
                     let port = info.get_port();
                     // A records ∪ the "ip" TXT list, deduplicated.
                     let txt = info.get_property_val_str("ip").unwrap_or("");
@@ -171,11 +226,11 @@ pub fn browse(
                         .collect();
                     addrs.sort();
                     addrs.dedup();
-                    log::debug!("annonce : {name} -> {addrs:?}");
+                    log::debug!("mDNS : {name} -> {addrs:?}");
                     cands.lock().unwrap().insert(name, addrs);
                 }
                 ServiceEvent::ServiceRemoved(_, name) => {
-                    log::debug!("retrait : {name}");
+                    log::debug!("mDNS retrait : {name}");
                     cands.lock().unwrap().remove(&name);
                 }
                 _ => {}
@@ -183,57 +238,61 @@ pub fn browse(
         }
     });
 
+    let accept = move |name: &str| match &filter {
+        Some(f) => name.to_lowercase().contains(&f.to_lowercase()),
+        None => !name.eq_ignore_ascii_case(&me), // don't stream to ourselves
+    };
+
     let socket = UdpSocket::bind(SocketAddr::new(bind.unwrap_or([0, 0, 0, 0].into()), 0))?;
-    socket.set_read_timeout(Some(Duration::from_millis(20)))?;
+    socket.set_broadcast(true)?;
+    socket.set_nonblocking(true)?;
     std::thread::spawn(move || {
-        let (mut round, mut misses, mut announced_wait) = (0u64, 0u32, false);
+        let (mut round, mut misses, mut warned) = (0u64, 0u32, false);
         loop {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(if round == 0 {
+                Duration::from_millis(300)
+            } else {
+                Duration::from_secs(2)
+            });
             round += 1;
-            let list: Vec<(String, SocketAddr)> = candidates
+            let mdns_addrs: Vec<SocketAddr> = candidates
                 .lock()
                 .unwrap()
-                .iter()
-                .flat_map(|(n, addrs)| addrs.iter().map(move |a| (n.clone(), *a)))
+                .values()
+                .flatten()
+                .copied()
                 .collect();
-            if list.is_empty() {
-                // The receiver said goodbye (or was never seen).
-                if target.lock().unwrap().take().is_some() {
-                    log::warn!("le récepteur s'est arrêté, en attente de son retour…");
-                }
-                misses = 0;
-                continue;
-            }
-            let answered = probe(&socket, &list, round);
+            let plan = probe_plan(&socket, mdns_addrs, bind);
+            let all = probe(&plan, round);
+            log::debug!("ping {round} : réponses {all:?}");
+            let answered: Vec<_> = all.into_iter().filter(|(n, _, _)| accept(n)).collect();
             let current = *target.lock().unwrap();
             if answered.is_empty() {
                 misses += 1;
-                if current.is_none() && misses == 3 && !announced_wait {
-                    let all: Vec<_> = list.iter().map(|(_, a)| a.to_string()).collect();
-                    log::warn!(
-                        "récepteur annoncé mais injoignable sur {} : récepteur arrêté, version trop ancienne \
-                         (mets les deux machines à jour), ou pare-feu bloquant UDP {}",
-                        all.join(", "),
-                        list[0].1.port()
-                    );
-                    announced_wait = true;
-                }
                 if current.is_some() && misses >= 3 {
                     log::warn!("le récepteur ne répond plus, recherche…");
                     *target.lock().unwrap() = None;
                 }
+                if current.is_none() && misses == 5 && !warned {
+                    let ips: Vec<_> = local_v4().iter().map(|(ip, _)| ip.to_string()).collect();
+                    log::warn!(
+                        "aucun récepteur ne répond (broadcast depuis {}, port {DEFAULT_PORT}) : récepteur lancé ? \
+                         même version des deux côtés ? Sinon : --peer IP:PORT",
+                        ips.join(", ")
+                    );
+                    warned = true;
+                }
                 continue;
             }
             misses = 0;
-            announced_wait = false;
+            warned = false;
             // Keep a working target (stability); otherwise take the fastest.
             if current.is_some_and(|c| answered.iter().any(|(_, a, _)| *a == c)) {
                 continue;
             }
             let (name, addr, rtt) = &answered[0];
             log::info!(
-                "récepteur trouvé : {} -> {addr} (ping {:.2} ms)",
-                name.split('.').next().unwrap_or(name),
+                "récepteur trouvé : {name} -> {addr} (ping {:.2} ms)",
                 rtt.as_secs_f64() * 1000.0
             );
             *target.lock().unwrap() = Some(*addr);

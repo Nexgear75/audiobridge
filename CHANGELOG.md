@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Small pops during playback. Clock drift between the two sound cards was corrected by dropping
+  single samples, and underruns cut the sound abruptly; both made clicks. The receiver now
+  resamples continuously (±0.2% max, 4-point Hermite, PI controller on the buffer fill), fades
+  out/in over 2 ms around underruns, and grows its target by 1 ms per underrun (capped).
+- The buffer target now always exceeds the output's callback size (some outputs ask for
+  10-20 ms at once, which caused constant underruns with an 8 ms target).
+- Automatic discovery across a direct cable when mDNS doesn't get through: the sender also
+  pings every local network by broadcast (directed and 255.255.255.255 from each interface),
+  and receivers answer with their name.
+
+### Changed
+- Receiver stats: underruns ("coupures"), skips, buffer fill/target, output block size and
+  clock correction in ppm.
+
 ## [0.1.4] - 2026-11-30
 
 ### Fixed

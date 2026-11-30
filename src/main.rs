@@ -1,6 +1,7 @@
 mod audio;
 mod config;
 mod discovery;
+mod jitter;
 mod protocol;
 mod receiver;
 mod sender;
